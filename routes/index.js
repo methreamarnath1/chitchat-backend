@@ -74,10 +74,14 @@ router.post(
   messages.send
 );
 router.put('/conversations/:id/read', requireAuth, messages.markConversationRead);
+router.post('/conversations/:id/clear', requireAuth, messages.clearChat); // clear chat for me
+router.delete('/conversations/:id', requireAuth, messages.deleteChat); // delete chat for me (private chats)
 
 // Single messages
 router.get('/messages/:id', requireAuth, messages.get);
 router.put('/messages/:id/read', requireAuth, messages.markOneRead);
+router.put('/messages/:id', requireAuth, validate(schemas.editMessage), messages.edit);
+router.delete('/messages/:id', requireAuth, validate(schemas.deleteMessageQuery, 'query'), messages.remove);
 
 // Groups
 router.post('/groups', requireAuth, validate(schemas.createGroup), groups.create);
@@ -105,6 +109,7 @@ router.delete('/statuses/:id', requireAuth, statuses.remove);
 
 // Calls (the live part runs over Socket.IO; REST gives ICE servers and history)
 router.get('/calls/ice-servers', requireAuth, calls.iceServers);
+router.get('/conversations/:id/call', requireAuth, calls.activeGroupCall);
 router.get('/calls', requireAuth, validate(schemas.callHistoryQuery, 'query'), calls.history);
 
 // Notifications

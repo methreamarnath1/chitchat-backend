@@ -107,8 +107,11 @@ socket/                Socket.IO auth, events, and the emitter used by REST code
 middleware/            auth, validation, uploads, rate limits, error handler
 validators/schemas.js  zod schemas for all input
 utils/                 errors, serializers (response shapes), file helpers, logger
-docs/FRONTEND_API_GUIDE.md   original API and realtime reference (v1)
-docs/FRONTEND_UPDATE_GUIDE.md   what changed in v2 and how to build the new features (read this second)
+docs/FRONTEND_API_GUIDE.md   full API and realtime reference (v2)
+docs/FRONTEND_UPDATE_GUIDE.md   short list of what changed in v2
+docs/API_SAMPLES.md            real request/response pairs for every endpoint (regenerate with `npm run samples`)
+docs/FRONTEND_API_GUIDE_WITH_SAMPLES.md   guide + samples in one file for AI coding tools
+scripts/generate-samples.js    records the samples from a running server
 scripts/e2e.js         end-to-end test
 ```
 
@@ -153,3 +156,6 @@ The app runs as one process. To run several instances:
 - Database: MongoDB Atlas. Put the connection string in `MONGO_URI`.
 - Frontend: Vercel or Netlify. Set its `VITE_API_URL` and `VITE_SOCKET_URL` to the backend's HTTPS address, and add the frontend URL to `CLIENT_URL`.
 - Uploads: local disk is not persistent on most free hosts. Use Cloudinary or a persistent volume for production.
+
+## v2.1
+Edit/delete messages, clear/delete chat, group calls, managed TURN. See `docs/FRONTEND_UPDATE_V2_1.md`. Tests: `npm run test:v21`.

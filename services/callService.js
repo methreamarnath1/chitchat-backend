@@ -25,7 +25,7 @@ const POPULATE = [
   { path: 'calleeId', select: PARTY_FIELDS },
 ];
 
-const inCall = new Map(); // userId -> callId
+const inCall = require('./callRegistry'); // userId -> callId (shared with group calls)
 const live = new Map(); // callId -> { callerId, calleeId, callerSocket, calleeSocket, ringTimer, graceTimers: Map }
 
 const view = async (callId) => serializeCall(await Call.findById(callId).populate(POPULATE).lean());
@@ -35,8 +35,10 @@ function forget(callId) {
   if (!state) return;
   clearTimeout(state.ringTimer);
   state.graceTimers.forEach((t) => clearTimeout(t));
-  inCall.delete(state.callerId);
-  inCall.delete(state.calleeId);
+  // Only release people who are still registered to THIS call (they may be in a group call).
+  [state.callerId, state.calleeId].forEach((u) => {
+    if (inCall.get(u) === String(callId)) inCall.delete(u);
+  });
   live.delete(String(callId));
 }
 
@@ -84,7 +86,7 @@ async function invite({ callerId, socketId, conversationId, type }) {
   // Nobody to ring: record it as missed so the callee sees it later.
   if (!presence.isOnline(calleeId) || inCall.has(calleeId)) {
     const reason = inCall.has(calleeId) ? 'busy' : 'offline';
-    inCall.set(callerId, String(call._id)); // so finalize() cleans up consistently
+    inCall.set(callerId, String(call._id)); // callerId was checked free above
     live.set(String(call._id), { callerId, calleeId, callerSocket: socketId, calleeSocket: null, graceTimers: new Map() });
     await finalize(call._id, 'missed', reason);
     const err = new AppError(409, reason === 'busy' ? 'User is busy on another call' : 'User is offline');
@@ -239,22 +241,69 @@ async function onUserOnline(userId, socketId) {
   }
 }
 
-// ICE servers for RTCPeerConnection. STUN is enough for many networks; TURN is needed for
-// strict firewalls and mobile carriers. With TURN_SECRET, credentials are time-limited (coturn REST auth).
-function iceServers(userId) {
+// ICE servers for RTCPeerConnection. STUN is enough for many networks, but phones on mobile data
+// (carrier NAT) and strict Wi-Fi almost always need TURN, which relays the media.
+// Sources, in order: a managed provider (Metered / Cloudflare), coturn with TURN_SECRET, or fixed TURN_* values.
+let cachedManaged = { at: 0, servers: [] };
+
+async function fetchJson(url, options) {
+  const res = await fetch(url, { ...options, signal: AbortSignal.timeout(5000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+async function managedServers() {
+  const { metered, cloudflare, turnTtlSeconds } = config.calls;
+  if (!(metered.domain && metered.apiKey) && !(cloudflare.keyId && cloudflare.apiToken)) return [];
+  // Credentials last about an hour; reuse them for a few minutes instead of calling the provider per call.
+  if (Date.now() - cachedManaged.at < 5 * 60 * 1000 && cachedManaged.servers.length) return cachedManaged.servers;
+  try {
+    let servers = [];
+    if (metered.domain && metered.apiKey) {
+      servers = await fetchJson(
+        `https://${metered.domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(metered.apiKey)}`
+      );
+    } else {
+      const body = await fetchJson(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cloudflare.keyId)}/credentials/generate`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${cloudflare.apiToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttl: turnTtlSeconds }),
+        }
+      );
+      servers = body.iceServers ? [].concat(body.iceServers) : [];
+    }
+    if (Array.isArray(servers) && servers.length) cachedManaged = { at: Date.now(), servers };
+    return cachedManaged.servers;
+  } catch (err) {
+    logger.error(`TURN provider request failed: ${err.message}`);
+    return cachedManaged.servers; // stale credentials beat none
+  }
+}
+
+async function iceServers(userId) {
   const c = config.calls;
   const servers = [];
   if (c.stunUrls.length) servers.push({ urls: c.stunUrls });
-  if (c.turnUrls.length) {
+  let hasTurn = false;
+
+  const managed = await managedServers();
+  if (managed.length) {
+    servers.push(...managed);
+    hasTurn = true;
+  } else if (c.turnUrls.length) {
     if (c.turnSecret) {
       const username = `${Math.floor(Date.now() / 1000) + c.turnTtlSeconds}:${userId}`;
       const credential = crypto.createHmac('sha1', c.turnSecret).update(username).digest('base64');
       servers.push({ urls: c.turnUrls, username, credential });
+      hasTurn = true;
     } else if (c.turnUsername) {
       servers.push({ urls: c.turnUrls, username: c.turnUsername, credential: c.turnCredential });
+      hasTurn = true;
     }
   }
-  return { iceServers: servers, ttlSeconds: c.turnTtlSeconds, hasTurn: c.turnUrls.length > 0 };
+  return { iceServers: servers, ttlSeconds: c.turnTtlSeconds, hasTurn };
 }
 
 // After a server restart nothing is really ringing or connected any more.

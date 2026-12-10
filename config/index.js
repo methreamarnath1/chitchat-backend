@@ -54,14 +54,26 @@ module.exports = {
   },
   calls: {
     ringTimeoutMs: Number(process.env.CALL_RING_TIMEOUT_MS) || 45 * 1000,
-    disconnectGraceMs: Number(process.env.CALL_DISCONNECT_GRACE_MS) || 10 * 1000,
+    // Mobile browsers drop the socket when the app is backgrounded or the network switches (Wi-Fi <-> 4G),
+    // so the grace period is generous.
+    disconnectGraceMs: Number(process.env.CALL_DISCONNECT_GRACE_MS) || 30 * 1000,
+    groupMaxParticipants: Number(process.env.GROUP_CALL_MAX_PARTICIPANTS) || 6,
+    groupAloneTimeoutMs: Number(process.env.GROUP_CALL_ALONE_TIMEOUT_MS) || 60 * 1000,
     stunUrls: list(process.env.STUN_URLS || 'stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302'),
     turnUrls: list(process.env.TURN_URLS),
     turnUsername: process.env.TURN_USERNAME || '',
     turnCredential: process.env.TURN_CREDENTIAL || '',
     // Alternative to a fixed username/credential: coturn "use-auth-secret" (time-limited credentials).
     turnSecret: process.env.TURN_SECRET || '',
+    // Managed TURN providers (optional): the server fetches short-lived credentials for the app.
+    metered: { domain: process.env.METERED_DOMAIN || '', apiKey: process.env.METERED_API_KEY || '' },
+    cloudflare: { keyId: process.env.CLOUDFLARE_TURN_KEY_ID || '', apiToken: process.env.CLOUDFLARE_TURN_API_TOKEN || '' },
     turnTtlSeconds: Number(process.env.TURN_TTL_SECONDS) || 3600,
+  },
+  messages: {
+    // Minutes after sending during which the sender may edit / delete for everyone. 0 = no limit.
+    editWindowMinutes: Number(process.env.EDIT_WINDOW_MINUTES ?? 15),
+    deleteForEveryoneWindowMinutes: Number(process.env.DELETE_FOR_EVERYONE_WINDOW_MINUTES ?? 2880),
   },
   status: {
     ttlMs: 24 * 60 * 60 * 1000,

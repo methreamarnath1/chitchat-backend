@@ -104,6 +104,9 @@ const schemas = {
     })
     .refine((v) => v.messageType !== 'gif' || v.gifUrl, { path: ['gifUrl'], message: 'gifUrl is required for a GIF' }),
 
+  editMessage: z.object({ content: z.string().max(4000) }),
+  deleteMessageQuery: z.object({ scope: z.enum(['me', 'everyone']).default('me') }),
+
   gifQuery: z.object({
     q: z.string().trim().min(1, 'Search text is required').max(60),
     limit: z.coerce.number().int().min(1).max(50).default(24),

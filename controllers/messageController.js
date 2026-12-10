@@ -55,3 +55,32 @@ exports.markConversationRead = async (req, res) => {
   });
   res.json({ success: true, data });
 };
+
+exports.edit = async (req, res) => {
+  const data = await messageService.editMessage({
+    userId: req.user._id,
+    messageId: req.params.id,
+    content: req.body.content,
+  });
+  res.json({ success: true, data });
+};
+
+// DELETE /api/messages/:id?scope=me|everyone  (default: me)
+exports.remove = async (req, res) => {
+  const data = await messageService.deleteMessage({
+    userId: req.user._id,
+    messageId: req.params.id,
+    scope: req.query.scope,
+  });
+  res.json({ success: true, data });
+};
+
+exports.clearChat = async (req, res) => {
+  const data = await messageService.clearChat({ userId: req.user._id, conversationId: req.params.id });
+  res.json({ success: true, data });
+};
+
+exports.deleteChat = async (req, res) => {
+  const data = await messageService.clearChat({ userId: req.user._id, conversationId: req.params.id, remove: true });
+  res.json({ success: true, data });
+};

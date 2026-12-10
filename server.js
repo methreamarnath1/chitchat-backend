@@ -22,6 +22,7 @@ server.listen(config.port, () => {
 
 connectDB();
 mongoose.connection.once('connected', () => {
+  require('./services/groupCallService').cleanupStale().catch((e) => logger.error(`Group call cleanup failed: ${e.message}`));
   callService.cleanupStale().catch((e) => logger.error(`Call cleanup failed: ${e.message}`));
   statusService.startCleanup();
 });

@@ -32,11 +32,17 @@ const messageSchema = new mongoose.Schema(
       type: {
         callId: { type: mongoose.Schema.Types.ObjectId, ref: 'Call' },
         callType: { type: String, enum: ['audio', 'video'] },
+        isGroup: Boolean,
         status: String,
         duration: Number,
       },
       default: undefined,
     },
+    // Edit / delete state
+    editedAt: { type: Date, default: null },
+    deleted: { type: Boolean, default: false }, // "deleted for everyone" tombstone
+    deletedAt: { type: Date, default: null },
+    deletedFor: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }], // "delete for me"
     status: { type: String, enum: ['sent', 'delivered', 'read'], default: 'sent' },
     deliveredTo: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     readBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],

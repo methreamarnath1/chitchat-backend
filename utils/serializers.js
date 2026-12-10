@@ -41,8 +41,12 @@ const serializeMessage = (m) => {
     conversationId: String(m.conversationId),
     sender: isPopulated ? publicUser(m.senderId) : { id: String(m.senderId) },
     messageType: m.messageType,
-    content: m.content || '',
-    media: ['text', 'call'].includes(m.messageType)
+    content: m.deleted ? '' : m.content || '',
+    deleted: !!m.deleted,
+    edited: !!m.editedAt && !m.deleted,
+    editedAt: m.deleted ? null : m.editedAt || null,
+    deletedAt: m.deleted ? m.deletedAt || null : null,
+    media: m.deleted || ['text', 'call'].includes(m.messageType)
       ? null
       : {
           url: m.mediaUrl,
@@ -52,12 +56,13 @@ const serializeMessage = (m) => {
           ...(['audio', 'video'].includes(m.messageType) ? { duration: m.mediaDuration || 0 } : {}),
           ...(m.messageType === 'gif' ? { previewUrl: m.mediaPreviewUrl || m.mediaUrl } : {}),
         },
-    call: m.messageType === 'call' && m.call
+    call: !m.deleted && m.messageType === 'call' && m.call
       ? {
           callId: String(m.call.callId),
           callType: m.call.callType,
           status: m.call.status,
           duration: m.call.duration || 0,
+          isGroup: !!m.call.isGroup,
         }
       : null,
     status: m.status,
@@ -91,7 +96,8 @@ const serializeConversation = (c, viewerId) => {
     lastMessage: last
       ? {
           id: String(last._id),
-          content: last.content || '',
+          content: last.deleted ? '' : last.content || '',
+          deleted: !!last.deleted,
           messageType: last.messageType,
           senderId: String(last.senderId),
           status: last.status,

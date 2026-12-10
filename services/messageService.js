@@ -10,7 +10,7 @@ const { kindOf, baseMime, LIMITS, LIMIT_MESSAGES } = require('../utils/files');
 const storageService = require('./storage');
 const presence = require('./presence');
 const emitter = require('../socket/emitter');
-const { getConversationForUser } = require('./conversationService');
+const { getConversationForUser, visibleFilter } = require('./conversationService');
 
 const SENDER_POPULATE = { path: 'senderId', select: 'name profileImage statusMessage' };
 
@@ -132,7 +132,7 @@ async function sendMessage({
   const senderKey = String(senderId);
   const recipientIds = participantIds.filter((id) => id !== senderKey);
 
-  const update = { $set: { lastMessage: _id, lastMessageAt: new Date() } };
+  const update = { $set: { lastMessage: _id, lastMessageAt: new Date(), hiddenFor: [] } };
   if (recipientIds.length) {
     update.$inc = Object.fromEntries(recipientIds.map((id) => [`unreadCounts.${id}`, 1]));
   }
@@ -259,13 +259,17 @@ async function markConversationRead({ userId, conversationId, upToMessageId = nu
 async function listMessages({ userId, conversationId, before = null, limit = 30 }) {
   const conv = await getConversationForUser(conversationId, userId);
 
-  const filter = { conversationId: conv._id };
+  const filter = visibleFilter(conv, userId);
   if (before) {
     const cursor = await Message.findOne({ _id: before, conversationId: conv._id }).select('createdAt').lean();
     if (!cursor) throw new AppError(404, 'Cursor message not found');
-    filter.$or = [
-      { createdAt: { $lt: cursor.createdAt } },
-      { createdAt: cursor.createdAt, _id: { $lt: cursor._id } },
+    filter.$and = [
+      {
+        $or: [
+          { createdAt: { $lt: cursor.createdAt } },
+          { createdAt: cursor.createdAt, _id: { $lt: cursor._id } },
+        ],
+      },
     ];
   }
 
@@ -289,6 +293,7 @@ async function getMessage(messageId, userId) {
   const msg = await Message.findById(messageId).populate(SENDER_POPULATE).lean();
   if (!msg) throw new AppError(404, 'Message not found');
   await getConversationForUser(msg.conversationId, userId);
+  if ((msg.deletedFor || []).some((d) => String(d) === String(userId))) throw new AppError(404, 'Message not found');
   return serializeMessage(msg);
 }
 
@@ -315,7 +320,7 @@ async function createCallLogMessage(call) {
   });
 
   const unanswered = ['missed', 'cancelled'].includes(status);
-  const update = { $set: { lastMessage: msg._id, lastMessageAt: new Date() } };
+  const update = { $set: { lastMessage: msg._id, lastMessageAt: new Date(), hiddenFor: [] } };
   if (unanswered) update.$inc = { [`unreadCounts.${call.calleeId}`]: 1 };
   await Conversation.updateOne({ _id: call.conversationId }, update);
 
@@ -332,4 +337,159 @@ async function createCallLogMessage(call) {
   return serializeMessage(full);
 }
 
-module.exports = { sendMessage, markConversationRead, listMessages, getMessage, createCallLogMessage };
+// Chat entry for a finished group call. Sent as the person who started it. Members who never joined
+// get it as unread only when the call was missed.
+async function createGroupCallLogMessage(call, memberIds, joinedEver) {
+  const noun = call.type === 'video' ? 'video' : 'voice';
+  const missed = call.status === 'missed';
+  const m = Math.floor((call.duration || 0) / 60);
+  const sec = String((call.duration || 0) % 60).padStart(2, '0');
+  const content = missed ? `Missed group ${noun} call` : `Group ${noun} call (${m}:${sec})`;
+  const msg = await Message.create({
+    conversationId: call.conversationId,
+    senderId: call.startedBy,
+    messageType: 'call',
+    content,
+    call: { callId: call._id, callType: call.type, status: call.status, duration: call.duration || 0, isGroup: true },
+  });
+  const notJoined = memberIds.filter((id) => !joinedEver.has(id));
+  const update = { $set: { lastMessage: msg._id, lastMessageAt: new Date(), hiddenFor: [] } };
+  if (missed && notJoined.length) update.$inc = Object.fromEntries(notJoined.map((id) => [`unreadCounts.${id}`, 1]));
+  await Conversation.updateOne({ _id: call.conversationId }, update);
+
+  const full = await Message.findById(msg._id).populate(SENDER_POPULATE).lean();
+  emitter.toUsers(memberIds, 'new_message', serializeMessage(full));
+  if (missed && notJoined.length) {
+    const after = await Conversation.findById(call.conversationId).select('unreadCounts').lean();
+    notJoined.forEach((id) =>
+      emitter.toUser(id, 'unread_updated', {
+        conversationId: String(call.conversationId),
+        unreadCount: Number(after?.unreadCounts?.[id] ?? 0),
+      })
+    );
+  }
+  return serializeMessage(full);
+}
+
+const withinWindow = (msg, minutes) =>
+  !minutes || Date.now() - new Date(msg.createdAt).getTime() <= minutes * 60 * 1000;
+
+const EDITABLE_TYPES = ['text', 'image', 'gif', 'audio', 'video', 'file']; // call log entries are not editable
+
+async function loadForSender(messageId, userId) {
+  const msg = await Message.findById(messageId).select('+storage');
+  if (!msg) throw new AppError(404, 'Message not found');
+  const conv = await getConversationForUser(msg.conversationId, userId);
+  if (msg.deletedFor.some((d) => String(d) === String(userId))) throw new AppError(404, 'Message not found');
+  return { msg, conv };
+}
+
+// Edit a message you sent. Text messages and captions of media messages can be edited.
+async function editMessage({ userId, messageId, content }) {
+  const { msg, conv } = await loadForSender(messageId, userId);
+  if (String(msg.senderId) !== String(userId)) throw new AppError(403, 'You can only edit your own messages');
+  if (msg.deleted) throw new AppError(409, 'This message was deleted');
+  if (msg.messageType === 'call') throw new AppError(400, 'Call entries cannot be edited');
+  if (!withinWindow(msg, config.messages.editWindowMinutes)) {
+    throw new AppError(403, `Messages can only be edited within ${config.messages.editWindowMinutes} minutes of sending`);
+  }
+  const text = String(content || '').trim();
+  if (!text && msg.messageType === 'text') throw new AppError(400, 'A text message cannot be empty');
+  if (text === msg.content) throw new AppError(400, 'Nothing changed');
+
+  await Message.updateOne({ _id: msg._id }, { $set: { content: text, editedAt: new Date() } });
+  const full = await Message.findById(msg._id).populate(SENDER_POPULATE).lean();
+  const message = serializeMessage(full);
+
+  // Keep the notification text in step if it points at this message.
+  const isGroup = conv.type === 'group';
+  const label = isGroup ? `${full.senderId?.name || 'Someone'} in ${conv.groupName}` : full.senderId?.name || 'Someone';
+  await Notification.updateMany(
+    { messageId: msg._id },
+    { $set: { content: `${label}: ${previewText(msg.messageType, text)}` } }
+  );
+
+  emitter.toUsers(conv.participants.map(String), 'message_edited', {
+    conversationId: String(conv._id),
+    message,
+  });
+  return { message };
+}
+
+// scope "me": hide for the caller only (any message in a chat they belong to).
+// scope "everyone": sender only; the message becomes a "This message was deleted" tombstone for all.
+async function deleteMessage({ userId, messageId, scope }) {
+  const { msg, conv } = await loadForSender(messageId, userId);
+  const me = String(userId);
+  const base = { conversationId: String(conv._id), messageId: String(msg._id), scope };
+
+  if (scope === 'me') {
+    await Message.updateOne({ _id: msg._id }, { $addToSet: { deletedFor: userId } });
+    const payload = { ...base, deletedBy: me, deletedAt: new Date() };
+    emitter.toUser(me, 'message_deleted', payload); // other devices of the same user
+    await fixUnreadAfterRemoval(conv, msg, [me]);
+    return payload;
+  }
+
+  if (String(msg.senderId) !== me) throw new AppError(403, 'Only the sender can delete a message for everyone');
+  if (msg.deleted) throw new AppError(409, 'This message is already deleted');
+  if (msg.messageType === 'call') throw new AppError(400, 'Call entries can only be deleted for yourself');
+  if (!withinWindow(msg, config.messages.deleteForEveryoneWindowMinutes)) {
+    throw new AppError(403, 'It is too late to delete this message for everyone');
+  }
+
+  const stored = msg.storage && msg.storage.provider !== 'external' ? msg.storage.toObject?.() || msg.storage : null;
+  const deletedAt = new Date();
+  await Message.updateOne(
+    { _id: msg._id },
+    {
+      $set: { deleted: true, deletedAt, content: '', mediaUrl: '', mediaName: '', mediaPreviewUrl: '', mediaSize: 0 },
+      $unset: { storage: '', storageName: '' },
+    }
+  );
+  if (stored) storageService.remove({ ...stored }, 'messages');
+
+  const label = 'This message was deleted';
+  await Notification.updateMany({ messageId: msg._id }, { $set: { content: label } });
+  await fixUnreadAfterRemoval(conv, msg, conv.participants.map(String));
+
+  const payload = { ...base, deletedBy: me, deletedAt };
+  emitter.toUsers(conv.participants.map(String), 'message_deleted', payload);
+  return payload;
+}
+
+// A removed message that the user had not read must stop counting as unread.
+async function fixUnreadAfterRemoval(conv, msg, userIds) {
+  const unreadFor = userIds.filter(
+    (u) => u !== String(msg.senderId) && !msg.readBy.some((r) => String(r) === u) && msg.messageType !== 'call'
+  );
+  for (const u of unreadFor) {
+    const cur = Number(conv.unreadCounts?.get?.(u) ?? conv.unreadCounts?.[u] ?? 0);
+    if (cur > 0) {
+      await Conversation.updateOne({ _id: conv._id, [`unreadCounts.${u}`]: { $gt: 0 } }, { $inc: { [`unreadCounts.${u}`]: -1 } });
+      const after = await Conversation.findById(conv._id).select('unreadCounts').lean();
+      emitter.toUser(u, 'unread_updated', {
+        conversationId: String(conv._id),
+        unreadCount: Number(after?.unreadCounts?.[u] ?? 0),
+      });
+    }
+  }
+}
+
+// Hide all current messages for this user only. The chat stays in the list (empty).
+async function clearChat({ userId, conversationId, remove = false }) {
+  const conv = await getConversationForUser(conversationId, userId);
+  if (remove && conv.type !== 'private') {
+    throw new AppError(400, 'To remove a group chat, leave the group instead');
+  }
+  const set = { [`clearedAt.${userId}`]: new Date(), [`unreadCounts.${userId}`]: 0 };
+  const update = { $set: set };
+  if (remove) update.$addToSet = { hiddenFor: userId };
+  await Conversation.updateOne({ _id: conv._id }, update);
+  await Notification.updateMany({ userId, conversationId: conv._id, isRead: false }, { $set: { isRead: true } });
+  const payload = { conversationId: String(conv._id), removed: !!remove };
+  emitter.toUser(String(userId), 'conversation_cleared', payload);
+  return payload;
+}
+
+module.exports = { createGroupCallLogMessage, editMessage, deleteMessage, clearChat, sendMessage, markConversationRead, listMessages, getMessage, createCallLogMessage };

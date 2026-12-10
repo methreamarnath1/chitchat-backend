@@ -9,9 +9,9 @@ const INLINE_TYPES = ['image', 'audio', 'video'];
 // Images, voice messages and videos play inline; documents download.
 exports.download = async (req, res) => {
   const message = await Message.findById(req.params.messageId)
-    .select('+storageName +storage conversationId messageType mediaName mediaMimeType')
+    .select('+storageName +storage conversationId messageType mediaName mediaMimeType deleted deletedFor')
     .lean();
-  if (!message || ['text', 'call', 'gif'].includes(message.messageType)) throw new AppError(404, 'Media not found');
+  if (!message || message.deleted || (message.deletedFor || []).some((d) => String(d) === String(req.user._id)) || ['text', 'call', 'gif'].includes(message.messageType)) throw new AppError(404, 'Media not found');
 
   const allowed = await Conversation.exists({ _id: message.conversationId, participants: req.user._id });
   if (!allowed) throw new AppError(404, 'Media not found');

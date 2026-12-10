@@ -8,6 +8,7 @@ const schemas = require('../validators/schemas');
 const presence = require('../services/presence');
 const messageService = require('../services/messageService');
 const callService = require('../services/callService');
+const groupCallService = require('../services/groupCallService');
 const emitter = require('./emitter');
 
 function describeError(err) {
@@ -70,6 +71,7 @@ function setupSocket(io) {
     const { becameOnline } = presence.connect(userId, socket.id);
     if (becameOnline) broadcastPresence(userId, true);
     callService.onUserOnline(userId, socket.id).catch((e) => logger.error(`onUserOnline: ${e.message}`));
+    groupCallService.onUserOnline(userId, socket.id).catch((e) => logger.error(`group onUserOnline: ${e.message}`));
 
     // Joins the room used for typing indicators. Membership is checked on the server.
     socket.on('join_conversation', (payload, ack) =>
@@ -173,10 +175,44 @@ function setupSocket(io) {
       runAck(ack, async () => callService.rejoin({ userId, socketId: socket.id, callId: callId(payload) }))
     );
 
+    // ---- Group voice and video calls ----
+    socket.on('gcall:start', (payload, ack) =>
+      runAck(ack, async () => {
+        const body = payload || {};
+        assertObjectId(body.conversationId);
+        if (!['audio', 'video'].includes(body.type)) throw new AppError(400, 'type must be "audio" or "video"');
+        return groupCallService.start({ userId, socketId: socket.id, conversationId: body.conversationId, type: body.type });
+      })
+    );
+    socket.on('gcall:join', (payload, ack) =>
+      runAck(ack, () => groupCallService.join({ userId, socketId: socket.id, callId: callId(payload) }))
+    );
+    socket.on('gcall:decline', (payload, ack) =>
+      runAck(ack, async () => groupCallService.decline({ userId, callId: callId(payload) }))
+    );
+    socket.on('gcall:leave', (payload, ack) =>
+      runAck(ack, () => groupCallService.leave({ userId, callId: callId(payload) }))
+    );
+    socket.on('gcall:signal', (payload, ack) =>
+      runAck(ack, async () => {
+        assertObjectId(payload?.to);
+        return groupCallService.signal({ userId, callId: callId(payload), to: payload.to, data: payload.data });
+      })
+    );
+    socket.on('gcall:media_state', (payload, ack) =>
+      runAck(ack, async () =>
+        groupCallService.mediaState({ userId, callId: callId(payload), audio: payload.audio, video: payload.video })
+      )
+    );
+    socket.on('gcall:rejoin', (payload, ack) =>
+      runAck(ack, () => groupCallService.rejoin({ userId, socketId: socket.id, callId: callId(payload) }))
+    );
+
     socket.on('disconnect', async () => {
       const { becameOffline } = presence.disconnect(userId, socket.id);
       if (becameOffline) {
         callService.onUserOffline(userId);
+        groupCallService.onUserOffline(userId);
         const now = new Date();
         await User.updateOne({ _id: userId }, { $set: { lastSeen: now } });
         broadcastPresence(userId, false, now);

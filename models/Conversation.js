@@ -15,6 +15,10 @@ const conversationSchema = new mongoose.Schema(
     lastMessage: { type: mongoose.Schema.Types.ObjectId, ref: 'Message', default: null },
     lastMessageAt: { type: Date, default: null },
     // Per-user unread counter, keyed by user id.
+    // Per-user "clear chat" time (messages before it are hidden for that user) and
+    // per-user "delete chat" flag (hidden from that user's list until a new message arrives).
+    clearedAt: { type: Map, of: Date, default: {} },
+    hiddenFor: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
     unreadCounts: { type: Map, of: Number, default: {} },
   },
   { timestamps: true }

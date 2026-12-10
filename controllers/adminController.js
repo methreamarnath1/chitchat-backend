@@ -49,8 +49,10 @@ exports.setStatus = async (req, res) => {
   const update = { $set: { isActive } };
   if (!isActive) update.$inc = { tokenVersion: 1 };
 
-  const user = await User.findByIdAndUpdate(target, update, { new: true }).select('name isActive');
-  if (!user) throw new AppError(404, 'User not found');
+  // updateOne + findById keeps this working on every MongoDB-compatible server.
+  const result = await User.updateOne({ _id: target }, update);
+  if (!result.matchedCount) throw new AppError(404, 'User not found');
+  const user = await User.findById(target).select('name isActive');
   if (!isActive) emitter.disconnectUser(target);
 
   res.json({

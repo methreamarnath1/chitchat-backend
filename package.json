@@ -8,8 +8,10 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test:e2e": "node scripts/e2e.js",
+    "test:v21": "node scripts/e2e-v21.js",
     "test:advanced": "node scripts/e2e-advanced.js",
-    "test:cloudinary": "node scripts/test-cloudinary-mock.js"
+    "test:cloudinary": "node scripts/test-cloudinary-mock.js",
+    "samples": "node scripts/generate-samples.js"
   },
   "engines": {
     "node": ">=18"
